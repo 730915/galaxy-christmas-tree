@@ -229,6 +229,12 @@ export class HandController {
     if (name === 'NotReadableError') {
       return '摄像头正被其他程序占用，请关闭占用后重试。';
     }
+    if (name === 'AbortError' || /timeout/i.test(err?.message || '')) {
+      return '手势模型下载超时，当前网络较慢，请稍后重试。';
+    }
+    if (name === 'TypeError' || /failed to fetch|networkerror/i.test(err?.message || '')) {
+      return '手势模型下载失败，请检查网络连接后重试。';
+    }
     return err?.message || '无法启动手势识别，请检查网络或浏览器权限。';
   }
 

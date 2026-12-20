@@ -4,6 +4,15 @@ export const CACHE_NAME = 'galaxy-tree-mediapipe-v0.10.35';
 export const WASM_BASE_URL = './mediapipe/wasm';
 export const MODEL_URL = './mediapipe/hand_landmarker.task';
 
+export const WASM_FALLBACK_BASES = [
+  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.35/wasm',
+  'https://unpkg.com/@mediapipe/tasks-vision@0.10.35/wasm',
+];
+export const MODEL_FALLBACK_URLS = [
+  'https://cdn.jsdelivr.net/gh/zwxll/galaxy-christmas-tree@main/public/mediapipe/hand_landmarker.task',
+  'https://fastly.jsdelivr.net/gh/zwxll/galaxy-christmas-tree@main/public/mediapipe/hand_landmarker.task',
+];
+
 export const EXPECTED_BYTES = {
   'vision_wasm_internal.js': 322_044,
   'vision_wasm_internal.wasm': 11_153_617,
@@ -45,12 +54,13 @@ async function openCache(cacheStorage, state) {
   }
 }
 
-async function readResponseBytes(response, { expectedBytes = 0, onChunk } = {}) {
+async function readResponseBytes(response, { expectedBytes = 0, onChunk, onActivity } = {}) {
   const headerLen = Number(response?.headers?.get?.('content-length')) || 0;
   const baseTotal = Math.max(headerLen, expectedBytes || 0);
 
   if (!response?.body?.getReader) {
     const buf = new Uint8Array(await response.arrayBuffer());
+    onActivity?.();
     const total = Math.max(baseTotal, buf.byteLength);
     onChunk?.(buf.byteLength, total);
     return buf;
@@ -64,6 +74,7 @@ async function readResponseBytes(response, { expectedBytes = 0, onChunk } = {}) 
     const { done, value } = await reader.read();
     if (done) break;
     if (value?.byteLength) {
+      onActivity?.();
       chunks.push(value);
       loaded += value.byteLength;
       const total = Math.max(baseTotal, loaded);
@@ -80,34 +91,54 @@ async function readResponseBytes(response, { expectedBytes = 0, onChunk } = {}) 
   return combined;
 }
 
-async function fetchAsset(url, { fetchFn, timeoutMs = 25_000, expectedBytes = 0, minBytes = 1, onChunk }) {
+async function fetchAsset(url, { fetchFn, timeoutMs = 20_000, maxTimeoutMs, expectedBytes = 0, minBytes = 1, onChunk }) {
   if (typeof fetchFn !== 'function') {
     throw new Error('当前环境不支持网络请求');
   }
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error('Request timeout')), timeoutMs);
+  const resolvedMax = maxTimeoutMs ?? (timeoutMs >= 1000 ? Math.max(timeoutMs * 6, 120_000) : Math.max(timeoutMs * 4, 200));
+  let idleTimer = 0;
+  const abortTimeout = () => controller.abort(new Error('Request timeout'));
+  const resetIdleTimer = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(abortTimeout, timeoutMs);
+  };
+  resetIdleTimer();
+  const maxTimer = setTimeout(abortTimeout, resolvedMax);
 
   try {
     const response = await fetchFn(url, { signal: controller.signal });
+    resetIdleTimer();
     const contentType = (response?.headers?.get?.('content-type') || '').toLowerCase();
     if (!response?.ok || contentType.includes('text/html')) {
       response?.body?.cancel?.().catch?.(() => {});
       throw new Error(`无效资源响应 (${response?.status || 0}): ${url}`);
     }
-    const bytes = await readResponseBytes(response, { expectedBytes, onChunk });
+    const bytes = await readResponseBytes(response, {
+      expectedBytes,
+      onChunk,
+      onActivity: resetIdleTimer,
+    });
     if (bytes.byteLength < minBytes) {
       throw new Error(`模型文件大小异常 (${bytes.byteLength})`);
     }
     return bytes;
+  } catch (err) {
+    if (controller.signal.aborted) {
+      throw controller.signal.reason instanceof Error ? controller.signal.reason : new Error('Request timeout');
+    }
+    throw err;
   } finally {
-    clearTimeout(timer);
+    clearTimeout(idleTimer);
+    clearTimeout(maxTimer);
   }
 }
 
 export function createMediaPipeAssetLoader({
   fetchFn = globalThis.fetch?.bind(globalThis),
   cacheStorage = globalThis.caches,
-  timeoutMs = 25_000,
+  timeoutMs = 20_000,
+  maxTimeoutMs,
 } = {}) {
   const memory = new Map();
   const inflight = new Map();
@@ -116,6 +147,7 @@ export function createMediaPipeAssetLoader({
   async function loadAsset({
     cacheKey,
     url,
+    urls,
     expectedBytes = 0,
     minBytes = 1,
     contentType = 'application/octet-stream',
@@ -170,13 +202,25 @@ export function createMediaPipeAssetLoader({
         }
       }
 
-      const bytes = await fetchAsset(url, {
-        fetchFn,
-        timeoutMs,
-        expectedBytes,
-        minBytes,
-        onChunk: notify,
-      });
+      const candidates = Array.isArray(urls) && urls.length ? urls : [url];
+      let bytes = null;
+      let lastError = null;
+      for (const candidateUrl of candidates) {
+        try {
+          bytes = await fetchAsset(candidateUrl, {
+            fetchFn,
+            timeoutMs,
+            maxTimeoutMs,
+            expectedBytes,
+            minBytes,
+            onChunk: notify,
+          });
+          break;
+        } catch (err) {
+          lastError = err;
+        }
+      }
+      if (!bytes) throw lastError;
 
       memory.set(cacheKey, bytes);
       if (cache && typeof Response !== 'undefined') {
@@ -226,7 +270,7 @@ export function createMediaPipeAssetLoader({
       const sumTotal = Math.max(1, slots.reduce((sum, s) => sum + s.total, 0));
       let pct = Math.floor((sumLoaded / sumTotal) * 100);
       pct = completed < slots.length ? Math.min(99, Math.max(0, pct)) : 100;
-      if (pct !== lastPct) {
+      if (pct > lastPct) {
         lastPct = pct;
         onProgress(pct);
       }
@@ -253,6 +297,7 @@ export function createMediaPipeAssetLoader({
         loadAsset({
           cacheKey: loaderFile,
           url: `${WASM_BASE_URL}/${loaderFile}`,
+          urls: [`${WASM_BASE_URL}/${loaderFile}`, ...WASM_FALLBACK_BASES.map((base) => `${base}/${loaderFile}`)],
           expectedBytes: slots[0].total,
           minBytes: MIN_BYTES.loader,
           contentType: 'application/javascript',
@@ -264,6 +309,7 @@ export function createMediaPipeAssetLoader({
         loadAsset({
           cacheKey: wasmFile,
           url: `${WASM_BASE_URL}/${wasmFile}`,
+          urls: [`${WASM_BASE_URL}/${wasmFile}`, ...WASM_FALLBACK_BASES.map((base) => `${base}/${wasmFile}`)],
           expectedBytes: slots[1].total,
           minBytes: MIN_BYTES.wasm,
           contentType: 'application/wasm',
@@ -275,6 +321,7 @@ export function createMediaPipeAssetLoader({
         loadAsset({
           cacheKey: 'hand_landmarker.task',
           url: MODEL_URL,
+          urls: [MODEL_URL, ...MODEL_FALLBACK_URLS],
           expectedBytes: slots[2].total,
           minBytes: MIN_BYTES.model,
           contentType: 'application/octet-stream',

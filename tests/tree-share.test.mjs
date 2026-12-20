@@ -557,3 +557,59 @@ test('handleTreeShareAction begin enforces 25 active cloud photos per user while
   const okReuse = await handleTreeShareAction(makeBeginInput(reusedSix), makeDb(), 'c'.repeat(64));
   assert.equal(okReuse.shareId, shareId);
 });
+
+test('creates share cleanly when crypto.randomUUID and crypto.subtle are unavailable', async () => {
+  const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  const nativeCrypto = globalThis.crypto;
+  const multiBlockBytes = new Uint8Array(150);
+  for (let i = 0; i < multiBlockBytes.length; i++) multiBlockBytes[i] = (i * 31 + 7) & 0xff;
+  const multiBlockPhoto =
+    'data:image/jpeg;base64,' + Buffer.from(multiBlockBytes).toString('base64');
+  const expectedMultiBlockHash = Array.from(
+    new Uint8Array(await nativeCrypto.subtle.digest('SHA-256', multiBlockBytes)),
+    (b) => b.toString(16).padStart(2, '0')
+  ).join('');
+
+  const originalDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  Object.defineProperty(globalThis, 'crypto', {
+    value: {
+      getRandomValues: (arr) => nativeCrypto.getRandomValues(arr),
+    },
+    configurable: true,
+  });
+
+  try {
+    const calls = [];
+    const request = async (input) => {
+      calls.push(input);
+      if (input.action === 'begin') {
+        const manifest = sanitizeManifest(input.manifest, input.shareId);
+        assert.equal(manifest.files.length, 3);
+        return { uploadedIds: [] };
+      }
+      if (input.action === 'finish') return { shareId: input.shareId };
+    };
+
+    const shareId = await createTreeShare(
+      { ...snapshot, photos: [photoA, photoB, multiBlockPhoto] },
+      { ...settings, storage: newStorage(), request }
+    );
+
+    const beginCall = calls.find((call) => call.action === 'begin');
+    assert.ok(beginCall);
+    assert.match(beginCall.browserId, uuidV4);
+    assert.match(beginCall.shareId, uuidV4);
+    assert.equal(beginCall.shareId, shareId);
+    assert.match(beginCall.browserKey, /^[a-f0-9]{64}$/);
+    assert.match(beginCall.managementKey, /^[a-f0-9]{64}$/);
+    assert.equal(
+      beginCall.manifest.files[0].sha256,
+      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+    );
+    assert.equal(beginCall.manifest.files[2].sha256, expectedMultiBlockHash);
+  } finally {
+    if (originalDescriptor) {
+      Object.defineProperty(globalThis, 'crypto', originalDescriptor);
+    }
+  }
+});
