@@ -31,6 +31,8 @@ export class SoundEngine {
     this.readyToPlay = !options.deferStart;
     this.tracks = options.recording ? [options.recording, ...CHRISTMAS_TRACKS] : CHRISTMAS_TRACKS;
     this.recordingSource = null;
+    this._recordingLoad = null;
+    this._recordingBlobUrl = null;
     this._android = /Android/i.test(globalThis.navigator?.userAgent || '');
     this._activeSamples = 0;
     this._lastSfxTime = -Infinity;
@@ -75,6 +77,10 @@ export class SoundEngine {
 
   get isPendingUnlock() {
     return Boolean(this.enabled && !this.suspendedByPage && !this.isPlaying);
+  }
+
+  get isBuffering() {
+    return Boolean(this._recordingLoad && this.currentTrack.audio && this.enabled && !this.suspendedByPage);
   }
 
   get currentTrack() {
@@ -371,8 +377,43 @@ export class SoundEngine {
     src.stop(now + duration + 0.01);
   }
 
+  async prepareRecording(url, androidUrl) {
+    const { audio } = this.currentTrack;
+    if (!this._android) {
+      audio.src = url;
+      return;
+    }
+
+    // Buffer compressed bytes, not decoded PCM. Playback and looping then need no network.
+    const controller = new AbortController();
+    this._recordingLoad = controller;
+    const timeout = globalThis.setTimeout(() => controller.abort(), 90000);
+    let fallbackUrl = androidUrl;
+    try {
+      const response = await fetch(androidUrl, { signal: controller.signal, priority: 'high' });
+      if (!response.ok || response.headers.get('content-type')?.includes('text/html')) {
+        fallbackUrl = url;
+        throw new Error('Mobile audio unavailable');
+      }
+      const blob = await response.blob();
+      if (!blob.size) throw new Error('Empty audio');
+      if (this._recordingLoad !== controller) return;
+      this._recordingBlobUrl = URL.createObjectURL(blob);
+      audio.src = this._recordingBlobUrl;
+    } catch {
+      if (this._recordingLoad !== controller) return;
+      // A failed full download should not block the native player's range requests.
+      audio.src = fallbackUrl;
+    } finally {
+      globalThis.clearTimeout(timeout);
+    }
+    this._recordingLoad = null;
+    if (this.currentTrack.audio === audio) this.startMusicPlayback();
+    this._emitChange();
+  }
+
   _playRecording(audio) {
-    if (!audio.paused) return;
+    if (this._recordingLoad || !audio.paused) return;
     const failed = (err) => {
       if (!this.ctx || this.currentTrack.audio !== audio || !this.enabled || this.suspendedByPage) return;
       if (err.name === 'NotAllowedError' || err.name === 'AbortError') {
@@ -624,7 +665,7 @@ export class SoundEngine {
   }
 
   async toggle() {
-    if (this.isPlaying) {
+    if (this.isPlaying || (this.isBuffering && this.ctx?.state === 'running')) {
       this.enabled = false;
       this.stopMusicPlayback();
       this._emitChange();
@@ -667,6 +708,12 @@ export class SoundEngine {
 
   dispose() {
     this.stopMusicPlayback();
+    this._recordingLoad?.abort();
+    this._recordingLoad = null;
+    if (this._recordingBlobUrl) {
+      URL.revokeObjectURL(this._recordingBlobUrl);
+      this._recordingBlobUrl = null;
+    }
     if (this.tracks[0].audio) this.tracks[0].audio.onerror = null;
     if (this.recordingSource) {
       this.recordingSource.disconnect();

@@ -157,7 +157,8 @@ export class HandController {
   }
 
   schedulePreload() {
-    if (this.preloadScheduled || this.handLandmarker || navigator.connection?.saveData) return;
+    // On phones leave bandwidth for music and photos. start() loads the model on demand.
+    if (this.mobile || this.preloadScheduled || this.handLandmarker || navigator.connection?.saveData) return;
     this.preloadScheduled = true;
 
     const run = async () => {

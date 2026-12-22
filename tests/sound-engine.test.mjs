@@ -316,6 +316,74 @@ test('Android keeps recorded music independent of busy effects, with working mut
   assert.equal(audio.volume, volume);
 });
 
+test('Android waits for the entire compressed track, then plays and loops from a local blob', async (t) => {
+  const log = { instances: [], oscillators: [], filters: [], buffersStarted: 0, resumes: 0 };
+  globalThis.AudioContext = createFakeAudioContextClass(log);
+  t.after(() => { delete globalThis.AudioContext; });
+  const audio = {
+    paused: true, loop: true,
+    play: t.mock.fn(async () => { audio.paused = false; }),
+    pause: () => { audio.paused = true; },
+  };
+  const engine = new SoundEngine({ recording: { audio } });
+  engine._android = true;
+  t.after(() => engine.dispose());
+  const download = Promise.withResolvers();
+  const request = t.mock.method(globalThis, 'fetch', async () => ({
+    ok: true, headers: new Headers(), blob: () => download.promise,
+  }));
+  const revoke = t.mock.method(URL, 'revokeObjectURL');
+  const loading = engine.prepareRecording('full.mp3', 'mobile.mp3');
+  await engine.unlock();
+  assert.equal(engine.isBuffering, true);
+  assert.equal(audio.play.mock.callCount(), 0);
+  assert.equal(audio.src, undefined);
+  download.resolve(new Blob(['song'], { type: 'audio/mpeg' }));
+  await loading;
+  assert.equal(engine.isBuffering, false);
+  assert.match(audio.src, /^blob:/);
+  assert.equal(audio.play.mock.callCount(), 1);
+  assert.equal(audio.loop, true);
+  await engine.toggle();
+  await engine.toggle();
+  assert.deepEqual(request.mock.calls.map(c => c.arguments[0]), ['mobile.mp3']);
+  engine.dispose();
+  assert.equal(revoke.mock.calls[0].arguments[0], audio.src);
+});
+
+test('late Android downloads respect mute, track changes, hidden pages and disposal', async (t) => {
+  const log = { instances: [], oscillators: [], filters: [], buffersStarted: 0, resumes: 0, suspends: 0 };
+  globalThis.AudioContext = createFakeAudioContextClass(log);
+  t.after(() => { delete globalThis.AudioContext; });
+  t.mock.method(globalThis, 'fetch', async () => new Response('audio'));
+  for (const action of ['toggle', 'nextTrack', 'setPageHidden', 'dispose']) {
+    const audio = { paused: true, play: t.mock.fn(async () => {}), pause() {} };
+    const engine = new SoundEngine({ recording: { audio } });
+    engine._android = true;
+    const loading = engine.prepareRecording('full.mp3', 'mobile.mp3');
+    await engine.unlock();
+    await engine[action](true);
+    await loading;
+    assert.equal(audio.play.mock.callCount(), 0, action);
+    if (action === 'dispose') assert.equal(audio.src, undefined);
+    engine.dispose();
+  }
+});
+
+test('mobile audio uses native streaming on fetch failure and desktop keeps the original file', async (t) => {
+  const request = t.mock.method(globalThis, 'fetch', async () => { throw new TypeError('offline'); });
+  for (const android of [false, true]) {
+    const audio = { paused: true, pause() {} };
+    const engine = new SoundEngine({ recording: { audio } });
+    engine._android = android;
+    await engine.prepareRecording('full.mp3', 'mobile.mp3');
+    assert.equal(audio.src, android ? 'mobile.mp3' : 'full.mp3');
+    assert.equal(engine.isBuffering, false);
+    engine.dispose();
+  }
+  assert.equal(request.mock.callCount(), 1);
+});
+
 test('SoundEngine no-ops gracefully when AudioContext is unavailable', async () => {
   const prevCtx = globalThis.AudioContext;
   const prevWebkit = globalThis.webkitAudioContext;

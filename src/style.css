@@ -660,6 +660,16 @@ select:focus-visible,
   display: none;
 }
 
+.sound-toggle[aria-busy="true"]::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border: 2px solid transparent;
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: tree-share-spin 1s linear infinite;
+}
+
 @keyframes sound-pulse {
   0%, 100% { transform: scale(1); opacity: 0.92; }
   50% { transform: scale(1.09); opacity: 1; }

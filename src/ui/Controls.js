@@ -456,7 +456,7 @@ export class Controls {
 
   showAutoplayHint() {
     if (!this.sound?.isPendingUnlock) return;
-    this._showToast('音乐已默认开启 · 点击任意处开始播放', 4200);
+    this._showToast(this.sound.isBuffering ? '音乐缓冲中 · 轻触画面，准备好后播放' : '音乐已默认开启 · 点击任意处开始播放', 4200);
     this._autoplayHintActive = true;
   }
 
@@ -770,21 +770,25 @@ export class Controls {
   syncSoundUI() {
     const playing = Boolean(this.sound?.isPlaying);
     const pending = Boolean(this.sound?.isPendingUnlock);
+    const buffering = Boolean(this.sound?.isBuffering);
     const on = playing || pending;
     const trackName = this.sound?.currentTrack?.name || '';
     if (this.btnSound) {
+      const wasBuffering = this.btnSound.getAttribute('aria-busy') === 'true';
+      this.btnSound.setAttribute('aria-busy', String(buffering));
+      if (wasBuffering && !buffering && pending) this.showAutoplayHint();
       this.btnSound.classList.toggle('active', playing);
       this.btnSound.classList.toggle('pending', pending);
       this.btnSound.setAttribute('aria-pressed', String(on));
       this.btnSound.setAttribute(
         'aria-label',
-        playing ? '关闭音乐与音效' : pending ? '音乐已默认开启，点击开始播放' : '开启音乐与音效'
+        buffering ? '音乐缓冲中' : playing ? '关闭音乐与音效' : pending ? '音乐已默认开启，点击开始播放' : '开启音乐与音效'
       );
-      this.btnSound.title = pending
+      this.btnSound.title = buffering ? '音乐缓冲中' : pending
         ? `音乐已默认开启，点击开始播放${trackName ? ` · ${trackName}` : ''} (M)`
         : `${playing ? '关闭' : '开启'}音乐与音效${trackName ? ` · ${trackName}` : ''} (M)`;
     }
-    if (playing && this._autoplayHintActive && this.hintEl?.classList.contains('is-toast')) {
+    if ((playing || !on) && this._autoplayHintActive && this.hintEl?.classList.contains('is-toast')) {
       this._autoplayHintActive = false;
       clearTimeout(this._hintTipTimer);
       this.hintEl.classList.remove('is-toast');
