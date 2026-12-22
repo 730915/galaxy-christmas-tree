@@ -75,6 +75,15 @@ test('after an ambiguous finish, retries the same session without losing the pub
   assert.notEqual(newId, shareId);
 });
 
+test('local posters point to the published site while the editor stays local', () => {
+  const id = '95c39200-6ebb-4ee8-8fd1-fc323b236d3b';
+  for (const host of ['localhost', '127.0.0.1', '[::1]']) {
+    const local = 'http://' + host + ':5173/';
+    assert.equal(treeShareUrl(id, local + '?old=1#preview'), 'https://730915.github.io/galaxy-christmas-tree/?s=' + id);
+    assert.equal(treeShareUrl(null, local + '?s=' + id), local);
+  }
+});
+
 test('reads a link without touching browser credentials and keeps the GitHub Pages subpath', async () => {
   const shareId = '95c39200-6ebb-4ee8-8fd1-fc323b236d3b';
   const url = treeShareUrl(shareId, 'https://example.com/galaxy-christmas-tree/?old=1#photos');

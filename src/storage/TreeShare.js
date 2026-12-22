@@ -161,7 +161,11 @@ export async function requestTreeShare(input) {
 }
 
 export function treeShareUrl(shareId, address = location.href) {
-  const url = new URL(address);
+  let url = new URL(address);
+  // A recipient scanning a poster cannot reach the editor's loopback address.
+  if (shareId && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
+    url = new URL('https://730915.github.io/galaxy-christmas-tree/');
+  }
   url.search = '';
   url.hash = '';
   if (shareId) url.searchParams.set('s', shareId);
