@@ -27,6 +27,8 @@ export class SoundEngine {
     this.onChange = options.onChange || (() => {});
     this.enabled = true;
     this.readyToPlay = !options.deferStart;
+    this.tracks = options.recording ? [options.recording, ...CHRISTMAS_TRACKS] : CHRISTMAS_TRACKS;
+    this.recordingSource = null;
     this.currentTrackIdx = 0;
     this.noteStep = 0;
     this.musicTimer = 0;
@@ -59,7 +61,7 @@ export class SoundEngine {
       this.ctx &&
       this.ctx.state === 'running' &&
       !this.suspendedByPage &&
-      this.musicTimer
+      (this.currentTrack.audio ? !this.currentTrack.audio.paused : this.musicTimer)
     );
   }
 
@@ -68,7 +70,7 @@ export class SoundEngine {
   }
 
   get currentTrack() {
-    return CHRISTMAS_TRACKS[this.currentTrackIdx] || CHRISTMAS_TRACKS[0];
+    return this.tracks[this.currentTrackIdx];
   }
 
   setOnChange(cb) {
@@ -134,7 +136,8 @@ export class SoundEngine {
       this.ctx = ctx;
 
       ctx.addEventListener?.('statechange', () => {
-        if (this.enabled && this.readyToPlay && ctx.state === 'running' && !this.suspendedByPage && !this.musicTimer) {
+        if (this.ctx !== ctx) return;
+        if (this.enabled && this.readyToPlay && ctx.state === 'running' && !this.suspendedByPage && !this.isPlaying) {
           this.startMusicPlayback();
         } else {
           this._emitChange();
@@ -352,11 +355,43 @@ export class SoundEngine {
     src.stop(now + duration + 0.01);
   }
 
+  _playRecording(audio) {
+    if (!audio.paused) return;
+    const failed = (err) => {
+      if (!this.ctx || this.currentTrack.audio !== audio || !this.enabled || this.suspendedByPage) return;
+      if (err.name === 'NotAllowedError' || err.name === 'AbortError') {
+        this._emitChange();
+        return;
+      }
+      // Keep the original three tracks available if the local file cannot be played.
+      audio.pause();
+      this.tracks = CHRISTMAS_TRACKS;
+      this.currentTrackIdx = 0;
+      this.startMusicPlayback();
+    };
+    try {
+      if (!this.recordingSource) {
+        this.recordingSource = this.ctx.createMediaElementSource(audio);
+        this.recordingSource.connect(this.musicGain);
+        audio.onerror = failed;
+      }
+      audio.play().catch(failed);
+      this._scheduleFireworkPreload();
+      this._emitChange();
+    } catch (err) {
+      failed(err);
+    }
+  }
+
   startMusicPlayback() {
-    this.stopMusicPlayback();
-    if (!this.enabled || !this.readyToPlay || this.suspendedByPage || !this.ctx || this.ctx.state !== 'running') return;
+    if (!this.enabled || !this.readyToPlay || this.suspendedByPage || !this.ctx || this.ctx.state !== 'running' || this.isPlaying) return;
 
     const track = this.currentTrack;
+    if (track.audio) {
+      this._playRecording(track.audio);
+      return;
+    }
+    this.stopMusicPlayback();
     const tick = () => {
       if (!this.enabled || this.suspendedByPage || !this.ctx || this.ctx.state !== 'running') return;
       const freq = track.melody[this.noteStep % track.melody.length];
@@ -381,6 +416,7 @@ export class SoundEngine {
   }
 
   stopMusicPlayback() {
+    this.currentTrack.audio?.pause();
     if (this.musicTimer) {
       globalThis.clearInterval(this.musicTimer);
       this.musicTimer = 0;
@@ -509,7 +545,7 @@ export class SoundEngine {
     this.readyToPlay = true;
     if (!this.enabled || this.suspendedByPage) return;
     if (this.ctx?.state === 'running') {
-      if (!this.musicTimer) this.startMusicPlayback();
+      if (!this.isPlaying) this.startMusicPlayback();
       return;
     }
     this.unlock({ fromGesture: false });
@@ -526,8 +562,12 @@ export class SoundEngine {
 
     this._configureAudioSession();
     const ctx = this.ensureAudio();
-    if (isIOS && fromGesture && ctx && ctx.state !== 'running') {
+    if (isIOS && fromGesture && ctx && ctx.state !== 'running' && !this.currentTrack.audio) {
       this._primeIOSAudio(ctx);
+    }
+    // Start the media element during the tap, before awaiting AudioContext.resume().
+    if (ctx && fromGesture && this.readyToPlay && this.currentTrack.audio) {
+      this._playRecording(this.currentTrack.audio);
     }
     if (ctx && ctx.state !== 'running' && ctx.state !== 'closed' && typeof ctx.resume === 'function') {
       try {
@@ -537,7 +577,7 @@ export class SoundEngine {
       }
     }
     if (!this.enabled || this.suspendedByPage) return false;
-    if (this.readyToPlay && ctx?.state === 'running' && !this.musicTimer) {
+    if (this.readyToPlay && ctx?.state === 'running' && !this.isPlaying) {
       this.startMusicPlayback();
     }
     this._emitChange();
@@ -545,15 +585,13 @@ export class SoundEngine {
   }
 
   async nextTrack() {
-    this.currentTrackIdx = (this.currentTrackIdx + 1) % CHRISTMAS_TRACKS.length;
+    this.stopMusicPlayback();
+    if (this.currentTrack.audio) this.currentTrack.audio.currentTime = 0;
+    this.currentTrackIdx = (this.currentTrackIdx + 1) % this.tracks.length;
     this.noteStep = 0;
     this.enabled = true;
     this.readyToPlay = true;
-    this.stopMusicPlayback();
     await this.unlock({ fromGesture: true });
-    if (this.enabled && this.ctx?.state === 'running' && !this.musicTimer) {
-      this.startMusicPlayback();
-    }
     this._emitChange();
     return this.currentTrack;
   }
@@ -602,6 +640,11 @@ export class SoundEngine {
 
   dispose() {
     this.stopMusicPlayback();
+    if (this.recordingSource) {
+      this.recordingSource.mediaElement.onerror = null;
+      this.recordingSource.disconnect();
+      this.recordingSource = null;
+    }
     this._iosHtmlAudio = null;
     globalThis.clearTimeout(this._preloadTimer);
     this._preloadTimer = 0;

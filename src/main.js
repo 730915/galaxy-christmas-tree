@@ -49,7 +49,14 @@ function showFatalError(msg) {
 }
 
 async function start() {
-  const sound = new SoundEngine({ deferStart: true });
+  const audio = document.createElement('audio');
+  audio.preload = 'metadata';
+  audio.loop = true;
+  audio.src = './audio/lonely-christmas-from-35s.mp3';
+  audio.title = '陈奕迅 · Lonely Christmas';
+  document.body.append(audio);
+  const recording = { name: audio.title, audio };
+  const sound = new SoundEngine({ deferStart: true, recording });
   const tryUnlockAudio = (e) => {
     if (e.target?.closest?.('#btn-sound, #btn-music-next')) return;
     sound.unlock({ fromGesture: true });

@@ -8,3 +8,4 @@ Thumbs.db
 .idea/
 supabase/.temp/
 .env*.local
+local-music/
