@@ -250,6 +250,72 @@ test('SoundEngine defaults to enabled on load and unified toggle controls both m
   assert.equal(engine.isPlaying, true);
 });
 
+test('Android keeps recorded music independent of busy effects, with working mute, resume and track changes', async (t) => {
+  const log = { instances: [], oscillators: [], filters: [], buffersStarted: 0, resumes: 0, suspends: 0 };
+  const sources = [];
+  class AndroidContext extends createFakeAudioContextClass(log) {
+    createBufferSource() {
+      const source = super.createBufferSource();
+      sources.push(source);
+      return source;
+    }
+  }
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'Linux; Android 14' } });
+  globalThis.AudioContext = AndroidContext;
+  t.after(() => {
+    if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
+    else delete globalThis.navigator;
+    delete globalThis.AudioContext;
+  });
+
+  const audio = {
+    paused: true, currentTime: 12, volume: 1,
+    play: t.mock.fn(async () => { audio.paused = false; }),
+    pause: t.mock.fn(() => { audio.paused = true; }),
+  };
+  const engine = new SoundEngine({ recording: { audio, name: 'MP3' } });
+  t.after(() => engine.dispose());
+  await engine.unlock();
+  engine.samples.burst = [{}];
+  engine.samples.crackle = [{}];
+  const volume = audio.volume;
+  assert.ok(volume > 0);
+  for (let i = 0; i < 20; i++) {
+    engine.playFireworkEvent('burst', { big: true });
+    engine.playSfx('explode');
+  }
+  assert.equal(sources.length, 4);
+  assert.equal(log.oscillators.length, 5);
+  assert.equal(engine.musicGain.gain.value, 0.9);
+  assert.equal(audio.volume, volume);
+  assert.equal(audio.pause.mock.callCount(), 0);
+  assert.equal(audio.play.mock.callCount(), 1);
+  sources[0].onended();
+  engine.playFireworkEvent('burst', { big: true });
+  assert.equal(sources.length, 5);
+
+  engine.ctx.state = 'interrupted';
+  assert.equal(engine.isPlaying, true);
+  await engine.unlock();
+  assert.equal(engine.ctx.state, 'running');
+  assert.equal(audio.play.mock.callCount(), 1);
+  assert.equal(await engine.toggle(), false);
+  assert.equal(audio.paused, true);
+  assert.equal(await engine.toggle(), true);
+  await engine.setPageHidden(true);
+  assert.equal(audio.paused, true);
+  await engine.setPageHidden(false);
+  assert.equal(audio.paused, false);
+  assert.equal(audio.currentTime, 12);
+  assert.equal(await engine.nextTrack(), CHRISTMAS_TRACKS[0]);
+  assert.equal(audio.paused, true);
+  assert.equal(audio.currentTime, 0);
+  for (let i = 0; i < CHRISTMAS_TRACKS.length; i++) await engine.nextTrack();
+  assert.equal(audio.paused, false);
+  assert.equal(audio.volume, volume);
+});
+
 test('SoundEngine no-ops gracefully when AudioContext is unavailable', async () => {
   const prevCtx = globalThis.AudioContext;
   const prevWebkit = globalThis.webkitAudioContext;

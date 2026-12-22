@@ -1,6 +1,8 @@
 import { CHRISTMAS_TRACKS } from '../config/tracks.js';
 
 const FIREWORK_SAMPLE_BASE = './audio/fireworks/';
+const MAX_ANDROID_SAMPLES = 4;
+const MUSIC_LEVEL = 0.9;
 const FIREWORK_SAMPLE_FILES = {
   lift: ['lift1.mp3', 'lift2.mp3', 'lift3.mp3'],
   burst: ['burst1.mp3', 'burst2.mp3'],
@@ -29,6 +31,9 @@ export class SoundEngine {
     this.readyToPlay = !options.deferStart;
     this.tracks = options.recording ? [options.recording, ...CHRISTMAS_TRACKS] : CHRISTMAS_TRACKS;
     this.recordingSource = null;
+    this._android = /Android/i.test(globalThis.navigator?.userAgent || '');
+    this._activeSamples = 0;
+    this._lastSfxTime = -Infinity;
     this.currentTrackIdx = 0;
     this.noteStep = 0;
     this.musicTimer = 0;
@@ -56,6 +61,9 @@ export class SoundEngine {
   }
 
   get isPlaying() {
+    if (this._android && this.currentTrack.audio) {
+      return this.enabled && !this.suspendedByPage && !this.currentTrack.audio.paused;
+    }
     return Boolean(
       this.enabled &&
       this.ctx &&
@@ -149,7 +157,7 @@ export class SoundEngine {
       this.masterGain.connect(ctx.destination);
 
       this.musicGain = ctx.createGain();
-      this.musicGain.gain.value = 0.9;
+      this.musicGain.gain.value = MUSIC_LEVEL;
       this.musicGain.connect(this.masterGain);
 
       const sfxOut = typeof ctx.createDynamicsCompressor === 'function'
@@ -166,7 +174,7 @@ export class SoundEngine {
         : this.masterGain;
 
       this.sfxGain = ctx.createGain();
-      this.sfxGain.gain.value = 0.95;
+      this.sfxGain.gain.value = this._android ? 0.55 : 0.95;
       this.sfxGain.connect(sfxOut);
 
       const rate = ctx.sampleRate || 44100;
@@ -199,7 +207,8 @@ export class SoundEngine {
 
     const tasks = [];
     for (const [group, files] of Object.entries(FIREWORK_SAMPLE_FILES)) {
-      for (const file of files) {
+      // One variant per effect keeps mobile decoding and network traffic down.
+      for (const file of this._android ? files.slice(0, 1) : files) {
         tasks.push(
           globalThis.fetch(FIREWORK_SAMPLE_BASE + file)
             .then((res) => (res.ok ? res.arrayBuffer() : null))
@@ -243,11 +252,16 @@ export class SoundEngine {
       gain.connect(this.sfxGain);
     }
 
+    if (this._android) {
+      this._activeSamples++;
+      src.onended = () => { this._activeSamples--; };
+    }
     src.start(ctx.currentTime + delay);
     return true;
   }
 
   _duckMusic(durationSec = 2.4) {
+    if (this._android && this.currentTrack.audio) return;
     if (this.ctx && this.musicGain) {
       const now = this.ctx.currentTime;
       this.musicGain.gain.cancelScheduledValues(now);
@@ -261,7 +275,7 @@ export class SoundEngine {
       const t = this.ctx.currentTime;
       this.musicGain.gain.cancelScheduledValues(t);
       this.musicGain.gain.setValueAtTime(this.musicGain.gain.value, t);
-      this.musicGain.gain.linearRampToValueAtTime(0.9, t + 0.8);
+      this.musicGain.gain.linearRampToValueAtTime(MUSIC_LEVEL, t + 0.8);
     }, durationSec * 1000);
   }
 
@@ -290,6 +304,8 @@ export class SoundEngine {
     osc1.connect(env);
     osc1.start(start);
     osc1.stop(start + duration + 0.02);
+
+    if (this._android && destination === this.sfxGain) return [osc1];
 
     const osc2 = ctx.createOscillator();
     osc2.type = 'triangle';
@@ -364,17 +380,21 @@ export class SoundEngine {
         return;
       }
       // Keep the original three tracks available if the local file cannot be played.
+      audio.onerror = null;
       audio.pause();
       this.tracks = CHRISTMAS_TRACKS;
       this.currentTrackIdx = 0;
       this.startMusicPlayback();
     };
     try {
-      if (!this.recordingSource) {
+      // Android plays the song directly so a busy effects graph can't stall or duck it.
+      if (this._android) {
+        audio.volume = this.masterGain.gain.value * MUSIC_LEVEL;
+      } else if (!this.recordingSource) {
         this.recordingSource = this.ctx.createMediaElementSource(audio);
         this.recordingSource.connect(this.musicGain);
-        audio.onerror = failed;
       }
+      audio.onerror = failed;
       audio.play().catch(failed);
       this._scheduleFireworkPreload();
       this._emitChange();
@@ -426,6 +446,7 @@ export class SoundEngine {
   // 真实录制烟花音效：升空呼啸（lift）
   playFireworkLaunch({ pan = 0, big = false } = {}) {
     if (!this.enabled || this.suspendedByPage || !this.ctx || this.ctx.state !== 'running') return false;
+    if (this._android && this._activeSamples >= MAX_ANDROID_SAMPLES - 1) return false;
     if (!this._samplesPromise) this.preloadFireworkSamples();
     const nowMs = globalThis.performance?.now?.() ?? Date.now();
     if (nowMs - this._lastLiftMs < 45) return false;
@@ -444,6 +465,7 @@ export class SoundEngine {
   // 真实录制烟花音效：空中炸响（burst）+ 延迟散落噼啪（crackle）
   playFireworkBurst({ pan = 0, big = false } = {}) {
     if (!this.enabled || this.suspendedByPage || !this.ctx || this.ctx.state !== 'running') return false;
+    if (this._android && this._activeSamples >= MAX_ANDROID_SAMPLES) return false;
     if (!this._samplesPromise) this.preloadFireworkSamples();
     const primary = big ? 'burst' : 'burstSmall';
     const fallback = big ? 'burstSmall' : 'burst';
@@ -463,7 +485,10 @@ export class SoundEngine {
 
     if (played) {
       this._duckMusic(2.6);
-      if (big || Math.random() < 0.65) {
+      const addCrackle = this._android
+        ? big && this._activeSamples < MAX_ANDROID_SAMPLES
+        : big || Math.random() < 0.65;
+      if (addCrackle) {
         const crackleGroup = big ? 'crackle' : 'crackleSmall';
         const crackleFallback = big ? 'crackleSmall' : 'crackle';
         const crackleOpts = {
@@ -487,6 +512,8 @@ export class SoundEngine {
     if (!this.enabled || this.suspendedByPage) return;
     const ctx = this.ctx;
     if (!ctx || ctx.state !== 'running' || !this.sfxGain) return;
+    if (this._android && ctx.currentTime - this._lastSfxTime < 0.12) return;
+    this._lastSfxTime = ctx.currentTime;
 
     if (type === 'flip') {
       this.playBellNote(1046.5, 0.24, 0.12, 0, this.sfxGain);
@@ -553,7 +580,7 @@ export class SoundEngine {
 
   async unlock({ fromGesture = true } = {}) {
     if (!this.enabled || this.suspendedByPage) return false;
-    if (this.isPlaying) return true;
+    if (this.isPlaying && this.ctx?.state === 'running') return true;
 
     const isIOS = this._isIOS();
     if (isIOS && !fromGesture && !this.ctx) {
@@ -640,8 +667,8 @@ export class SoundEngine {
 
   dispose() {
     this.stopMusicPlayback();
+    if (this.tracks[0].audio) this.tracks[0].audio.onerror = null;
     if (this.recordingSource) {
-      this.recordingSource.mediaElement.onerror = null;
       this.recordingSource.disconnect();
       this.recordingSource = null;
     }
