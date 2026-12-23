@@ -56,7 +56,7 @@ async function start() {
   document.body.append(audio);
   const recording = { name: audio.title, audio };
   const sound = new SoundEngine({ deferStart: true, recording });
-  sound.prepareRecording('./audio/lonely-christmas-from-35s.mp3', './audio/lonely-christmas-mobile.mp3');
+  sound.prepareRecording('./audio/lonely-christmas-from-35s.mp3', 'https://happywaimai.oss-cn-hangzhou.aliyuncs.com/lonely-christmas-mobile.mp3');
   const tryUnlockAudio = (e) => {
     if (e.target?.closest?.('#btn-sound, #btn-music-next')) return;
     sound.unlock({ fromGesture: true });
