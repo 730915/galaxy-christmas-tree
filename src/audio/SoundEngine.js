@@ -377,9 +377,9 @@ export class SoundEngine {
     src.stop(now + duration + 0.01);
   }
 
-  async prepareRecording(url, androidUrl) {
+  async prepareRecording(url, mobileUrl) {
     const { audio } = this.currentTrack;
-    if (!this._android) {
+    if (!this._android && !this._isIOS()) {
       audio.src = url;
       return;
     }
@@ -388,9 +388,9 @@ export class SoundEngine {
     const controller = new AbortController();
     this._recordingLoad = controller;
     const timeout = globalThis.setTimeout(() => controller.abort(), 90000);
-    let fallbackUrl = androidUrl;
+    let fallbackUrl = mobileUrl;
     try {
-      const response = await fetch(androidUrl, { signal: controller.signal, priority: 'high' });
+      const response = await fetch(mobileUrl, { signal: controller.signal, priority: 'high' });
       if (!response.ok || response.headers.get('content-type')?.includes('text/html')) {
         fallbackUrl = url;
         throw new Error('Mobile audio unavailable');

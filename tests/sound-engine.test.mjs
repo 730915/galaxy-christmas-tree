@@ -370,6 +370,24 @@ test('late Android downloads respect mute, track changes, hidden pages and dispo
   }
 });
 
+test('iOS and iPadOS download the mobile track before playback', async (t) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  t.after(() => { if (previous) Object.defineProperty(globalThis, 'navigator', previous); else delete globalThis.navigator; });
+  const request = t.mock.method(globalThis, 'fetch', async () => new Response('audio'));
+  for (const navigator of [
+    { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X)' },
+    { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X)', platform: 'MacIntel', maxTouchPoints: 5 },
+  ]) {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: navigator });
+    const audio = { paused: true, pause() {} };
+    const engine = new SoundEngine({ recording: { audio } });
+    await engine.prepareRecording('full.mp3', 'mobile.mp3');
+    assert.match(audio.src, /^blob:/);
+    engine.dispose();
+  }
+  assert.deepEqual(request.mock.calls.map(call => call.arguments[0]), ['mobile.mp3', 'mobile.mp3']);
+});
+
 test('mobile audio uses native streaming on fetch failure and desktop keeps the original file', async (t) => {
   const request = t.mock.method(globalThis, 'fetch', async () => { throw new TypeError('offline'); });
   for (const android of [false, true]) {
